@@ -5,10 +5,11 @@
 #include "DHT.h"
 #include <WiFiClientSecure.h>
 #include <PubSubClient.h>
+#include "esp_task_wdt.h"
 
 // =================== CONFIGURACIÓN ===================
-#define WIFI_SSID "DAMARIS.2.4"
-#define WIFI_PASSWORD "43910355"
+#define WIFI_SSID "Test"
+#define WIFI_PASSWORD "parasyte15"
 
 /// topicos ///
 const char *topic = "sensor/temperatura";
@@ -140,6 +141,14 @@ volatile float lastHum = 0.0;
 volatile bool nivelAguaOK = false;
 volatile bool wifiConectado = false;
 
+// simulaciones
+
+float simulateTemperature() { return 24.6; } // 20–35 °C
+float simulateHumidityAir() { return 62.6; } // 40–90 %
+float simulatePH() { return 6.3; }           // 5.5–7.5
+int simulateSoilMoisture() { return 92; }    // 20–80 %
+bool simulateNivel() { return 1; }
+
 // Control de sistema
 volatile bool cicloActivo = false;
 volatile unsigned long cicloStart = 0;
@@ -214,190 +223,50 @@ void obtenerHoraActual(int &hora, int &minuto, int &segundo)
 // --- Tarea de Sensores ---
 void SensoresTask(void *pvParameters)
 {
-  (void)pvParameters;
-
-  pinMode(PH_PIN, INPUT);
-  pinMode(SOIL_PIN, INPUT);
-  pinMode(NIVEL_PIN, INPUT_PULLUP);
-
-  dht.begin();
-
-  RTOS_DELAY(2000);
-
-  Serial.println("[Sensores] Tarea de sensores iniciada");
+  Serial.println("[Sensores] Tarea simulada iniciada");
 
   for (;;)
   {
-    // Leer sensor de nivel
-    bool nivelLeido = (digitalRead(NIVEL_PIN) == LOW);
-    if (nivelLeido != nivelAguaOK)
-    {
-      nivelAguaOK = nivelLeido;
-      Serial.printf("[Sensores] Cambio en nivel de agua: %s\n", nivelAguaOK ? "OK" : "BAJO");
-    }
+    nivelAguaOK = simulateNivel();
+    lastSoilPercent = simulateSoilMoisture();
+    lastTemp = simulateTemperature();
+    lastHum = simulateHumidityAir();
+    lastPH = simulatePH();
 
-    // Leer humedad suelo
-    int soilRaw = analogRead(SOIL_PIN);
-
-    // Para sistemas con alta humedad, ajustamos el mapeo
-    // 0% = completamente seco, 100% = completamente sumergido en agua
-    int soilPercent = map(soilRaw, SOIL_DRY_VALUE, SOIL_WET_VALUE, 0, 100);
-    soilPercent = constrain(soilPercent, 0, 100);
-
-    // En sistemas hidropónicos, valores altos son normales
-    if (soilPercent != lastSoilPercent)
-    {
-      lastSoilPercent = soilPercent;
-      lastSoil = soilRaw; // Guardar valor crudo también
-    }
-
-    // Leer DHT22
-    float temp = dht.readTemperature();
-    float hum = dht.readHumidity();
-
-    if (!isnan(temp) && temp != lastTemp)
-    {
-      lastTemp = temp;
-    }
-    if (!isnan(hum) && hum != lastHum)
-    {
-      lastHum = hum;
-    }
-
-    // Leer pH
-    if (MEDIR_PH)
-    {
-      int phRaw = analogRead(PH_PIN);
-      float voltage = phRaw * (3.3 / 4095.0);
-      float phCalculado = 7.0 + ((voltage - 2.5) / 0.18);
-      if (phCalculado != lastPH)
-      {
-        lastPH = phCalculado;
-      }
-    }
-
-    // Debug cada 5 segundos
     static unsigned long lastPrint = 0;
     if (millis() - lastPrint > 5000)
     {
       lastPrint = millis();
-
-      int hora, minuto, segundo;
-      obtenerHoraActual(hora, minuto, segundo);
-      String timestamp = formatTime(hora, minuto, segundo);
-
-      String modo = wifiConectado ? "" : " [EMERGENCIA]";
-      Serial.printf("[%s] pH=%.2f, Humedad=%d%%, Temp=%.1f°C, HumAire=%.1f%%, Nivel=%s%s\n",
-                    timestamp.c_str(), lastPH, lastSoilPercent,
-                    lastTemp, lastHum, nivelAguaOK ? "OK" : "BAJO", modo.c_str());
+      int h, m, s;
+      obtenerHoraActual(h, m, s);
+      Serial.printf("[%02d:%02d:%02d] pH=%.2f, Humedad=%d%%, Temp=%.1f°C, HumAire=%.1f%%, Nivel=%s\n",
+                    h, m, s, lastPH, lastSoilPercent, lastTemp, lastHum,
+                    nivelAguaOK ? "OK" : "BAJO");
     }
 
     RTOS_DELAY(1000);
   }
 }
 
-// --- Tarea de Riego ---
 void RiegoTask(void *pvParameters)
 {
-  (void)pvParameters;
-
-  pinMode(RELAY_BOMBA, OUTPUT);
-  pinMode(RELAY_VALVULA, OUTPUT);
-
-  digitalWrite(RELAY_BOMBA, HIGH);
-  digitalWrite(RELAY_VALVULA, HIGH);
-
-  Serial.println("[Riego] Tarea de riego iniciada");
-
+  Serial.println("[Riego] Tarea simulada iniciada");
   for (;;)
   {
-    // Obtener hora actual
-    int horaActual, minutoActual, segundoActual;
-    obtenerHoraActual(horaActual, minutoActual, segundoActual);
-    String timestamp = formatTime(horaActual, minutoActual, segundoActual);
+    int hora, min, seg;
+    obtenerHoraActual(hora, min, seg);
+    bool dentroHorarioRiego = (hora >= HORA_INICIO_RIEGO && hora < HORA_FIN_RIEGO);
 
-    // === CONTROL DE NIVEL DE AGUA ===
-    bool dentroHorarioLlenado = (horaActual >= HORA_INICIO_LLENADO || horaActual < HORA_FIN_LLENADO);
-
-    // Solo llenar si estamos en horario de llenado Y el nivel está bajo
-    if (dentroHorarioLlenado && !nivelAguaOK && !llenandoTanque)
+    if (dentroHorarioRiego && nivelAguaOK)
     {
-      Serial.printf("[Riego %s] Iniciando llenado automático - Nivel bajo\n", timestamp.c_str());
-      llenandoTanque = true;
-      digitalWrite(RELAY_VALVULA, LOW);
-    }
-
-    // Detener llenado si el nivel está OK o fuera de horario
-    if (llenandoTanque && (nivelAguaOK || !dentroHorarioLlenado))
-    {
-      if (nivelAguaOK)
-      {
-        Serial.printf("[Riego %s] Tanque LLENO, cerrando válvula\n", timestamp.c_str());
-      }
-      else
-      {
-        Serial.printf("[Riego %s] Fuera de horario de llenado, cerrando válvula\n", timestamp.c_str());
-      }
-      digitalWrite(RELAY_VALVULA, HIGH);
-      llenandoTanque = false;
-    }
-
-    // No regar mientras se llena el tanque
-    if (llenandoTanque)
-    {
-      RTOS_DELAY(1000);
-      continue;
-    }
-
-    // === SISTEMA DE RIEGO PRINCIPAL ===
-    bool dentroHorarioRiego = (horaActual >= HORA_INICIO_RIEGO && horaActual < HORA_FIN_RIEGO);
-
-    if (dentroHorarioRiego)
-    {
-      if (!cicloActivo)
-      {
-        cicloActivo = true;
-        bombaEncendida = true;
-        cicloStart = millis();
-        digitalWrite(RELAY_BOMBA, LOW);
-        Serial.printf("[Riego %s] Bomba ENCENDIDA - Ciclo de %lu min\n",
-                      timestamp.c_str(), TIEMPO_RIEGO / 60000);
-      }
-      else
-      {
-        unsigned long tiempoTranscurrido = millis() - cicloStart;
-
-        if (bombaEncendida && tiempoTranscurrido >= TIEMPO_RIEGO)
-        {
-          bombaEncendida = false;
-          cicloStart = millis();
-          digitalWrite(RELAY_BOMBA, HIGH);
-          Serial.printf("[Riego %s] Bomba APAGADA - Descanso de %lu min\n",
-                        timestamp.c_str(), TIEMPO_DESCANSO / 60000);
-        }
-        else if (!bombaEncendida && tiempoTranscurrido >= TIEMPO_DESCANSO)
-        {
-          bombaEncendida = true;
-          cicloStart = millis();
-          digitalWrite(RELAY_BOMBA, LOW);
-          Serial.printf("[Riego %s] Bomba ENCENDIDA - Ciclo de %lu min\n",
-                        timestamp.c_str(), TIEMPO_RIEGO / 60000);
-        }
-      }
+      bombaEncendida = true;
     }
     else
     {
-      if (cicloActivo || bombaEncendida)
-      {
-        cicloActivo = false;
-        bombaEncendida = false;
-        digitalWrite(RELAY_BOMBA, HIGH);
-        Serial.printf("[Riego %s] Riego DETENIDO - %s\n", timestamp.c_str(),
-                      !nivelAguaOK ? "Nivel bajo" : "Fuera de horario");
-      }
+      bombaEncendida = false;
     }
 
-    RTOS_DELAY(1000);
+    RTOS_DELAY(2000);
   }
 }
 
@@ -566,29 +435,41 @@ void mostrarEstadoSistema()
 void setup()
 {
   Serial.begin(115200);
-  Serial.println("\n=== SISTEMA DE RIEGO AUTOMÁTICO INICIADO ===");
-  Serial.println("Inicializando tareas...");
+  delay(500);
+  Serial.println("\n=== SIMULACIÓN DE SISTEMA DE RIEGO AUTOMÁTICO ===");
+
   espClient.setCACert(ca_cert);
   espClient.setCertificate(client_cert);
   espClient.setPrivateKey(client_key);
   client.setServer(mqtt_server, mqtt_port);
 
-  // Inicializar tiempo por defecto (7:00 AM)
-  ultimaHora = HORA_INICIO_RIEGO;
-  ultimoMinuto = 0;
-  ultimoSegundo = 0;
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  Serial.print("[WiFi] Conectando a ");
+  Serial.println(WIFI_SSID);
+  while (WiFi.status() != WL_CONNECTED)
+  {
+    delay(500);
+    Serial.print(".");
+  }
+  Serial.println("\n[WiFi] Conectado!");
+  wifiConectado = true;
+  Serial.print("IP: ");
+  Serial.println(WiFi.localIP());
+
+  timeClient.begin();
+  timeClient.forceUpdate();
+  ultimaHora = timeClient.getHours();
+  ultimoMinuto = timeClient.getMinutes();
+  ultimoSegundo = timeClient.getSeconds();
   ultimaHoraSincronizada = millis();
+  horaSincronizada = true;
 
-  // Crear tareas
-  xTaskCreatePinnedToCore(SensoresTask, "SensoresTask", 4096, NULL, 1, &TaskSensorsHandle, 1);
-  xTaskCreatePinnedToCore(RiegoTask, "RiegoTask", 4096, NULL, 2, &TaskRiegoHandle, 1);
-  xTaskCreatePinnedToCore(WifiTask, "WifiTask", 4096, NULL, 1, &TaskWifiHandle, 0);
-  xTaskCreatePinnedToCore(MQTTTask, "MQTTTask", 4096, NULL, 1, &TaskMQTTHandle, 1);
+  // 🧠 Crear tareas con stack ampliado
+  xTaskCreatePinnedToCore(SensoresTask, "SensoresTask", 8192, NULL, 1, &TaskSensorsHandle, 1);
+  xTaskCreatePinnedToCore(RiegoTask, "RiegoTask", 8192, NULL, 1, &TaskRiegoHandle, 1);
+  xTaskCreatePinnedToCore(MQTTTask, "MQTTTask", 8192, NULL, 1, &TaskMQTTHandle, 1);
 
-  Serial.println("Tareas creadas - Sistema operativo");
-
-  RTOS_DELAY(5000);
-  mostrarEstadoSistema();
+  Serial.println("[RTOS] Tareas creadas correctamente");
 }
 
 void loop()
@@ -599,6 +480,5 @@ void loop()
     mostrarEstadoSistema();
     lastStatus = millis();
   }
-
-  RTOS_DELAY(1000);
+  delay(1000);
 }
