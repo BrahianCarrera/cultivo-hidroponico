@@ -8,8 +8,8 @@
 #include "esp_task_wdt.h"
 
 // =================== CONFIGURACIÓN ===================
-#define WIFI_SSID "Test"
-#define WIFI_PASSWORD "parasyte15"
+#define WIFI_SSID "iot"
+#define WIFI_PASSWORD "sofi2325"
 
 /// topicos ///
 const char *topic = "sensor/temperatura";
