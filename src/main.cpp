@@ -6,7 +6,6 @@
 #include <WiFiClientSecure.h>
 #include <UniversalTelegramBot.h>
 
-
 // =================== CONFIGURACIÓN FIREBASE ===================
 #define ENABLE_USER_AUTH
 #define ENABLE_DATABASE
@@ -25,23 +24,25 @@ FirebaseApp app;
 RealtimeDatabase Database;
 
 bool firebaseInitialized = false;
-unsigned long lastFirebaseSend = 0;
-const unsigned long FIREBASE_INTERVAL = 60000; // 1 minuto
+unsigned long lastFirebaseDataSend = 0;
+const unsigned long FIREBASE_DATA_INTERVAL = 120000; // 2 minutos
+unsigned long lastFirebaseHistorySend = 0;
+const unsigned long FIREBASE_HISTORY_INTERVAL = 600000; // 10 minutos
 unsigned long lastFirebaseControlRead = 0;
 const unsigned long FIREBASE_CONTROL_INTERVAL = 5000; // 5 segundos
 
 // =================== CONFIGURACIÓN ===================
-#define WIFI_SSID     "Poco Andres"
+#define WIFI_SSID "Poco Andres"
 #define WIFI_PASSWORD "Andres1999"
 
 // Pines sensores y actuadores
-#define PH_PIN            10
-#define SOIL_PIN          11
-#define LED_WIFI_PIN      12
-#define DHT_PIN           4
-#define NIVEL_PIN         17
-#define RELAY_BOMBA       18
-#define RELAY_VALVULA     5
+#define PH_PIN 10
+#define SOIL_PIN 11
+#define LED_WIFI_PIN 12
+#define DHT_PIN 4
+#define NIVEL_PIN 17
+#define RELAY_BOMBA 18
+#define RELAY_VALVULA 5
 
 // DHT
 #define DHTTYPE DHT22
@@ -52,8 +53,8 @@ DHT dht(DHT_PIN, DHTTYPE);
 #define CHAT_ID "1595976531"
 
 // Lista de usuarios autorizados
-//const char* CHAT_IDS[] = {"1595976531", "7162242048"}; //real
-const char* CHAT_IDS[] = {"1595976531"};//prueba
+// const char* CHAT_IDS[] = {"1595976531", "7162242048"}; //real
+const char *CHAT_IDS[] = {"1595976531"}; // prueba
 const int NUM_CHAT_IDS = 1;
 
 WiFiClientSecure client;
@@ -63,8 +64,8 @@ UniversalTelegramBot bot(BOT_TOKEN, client);
 #define RTOS_DELAY(ms) vTaskDelay((ms) / portTICK_PERIOD_MS)
 
 TaskHandle_t TaskSensorsHandle = NULL;
-TaskHandle_t TaskRiegoHandle   = NULL;
-TaskHandle_t TaskWifiHandle    = NULL;
+TaskHandle_t TaskRiegoHandle = NULL;
+TaskHandle_t TaskWifiHandle = NULL;
 TaskHandle_t TaskTelegramHandle = NULL;
 TaskHandle_t TaskFirebaseHandle = NULL;
 
@@ -113,17 +114,19 @@ volatile int SOIL_DRY_VALUE = 4095;
 volatile int lastSoilPercent = 0;
 
 // =================== FUNCIONES AUXILIARES ===================
-String formatTime(int hours, int minutes, int seconds) {
+String formatTime(int hours, int minutes, int seconds)
+{
   String h = hours < 10 ? "0" + String(hours) : String(hours);
   String m = minutes < 10 ? "0" + String(minutes) : String(minutes);
   String s = seconds < 10 ? "0" + String(seconds) : String(seconds);
   return h + ":" + m + ":" + s;
 }
 
-String getISOTime() {
+String getISOTime()
+{
   unsigned long epochTime = timeClient.getEpochTime();
   struct tm *ptm = gmtime((time_t *)&epochTime);
-  
+
   char buf[30];
   // Formato ISO 8601: YYYY-MM-DDTHH:MM:SSZ
   snprintf(buf, sizeof(buf), "%04d-%02d-%02dT%02d:%02d:%02dZ",
@@ -133,102 +136,127 @@ String getISOTime() {
            ptm->tm_hour,
            ptm->tm_min,
            ptm->tm_sec);
-           
+
   return String(buf);
 }
 
-bool autorizado(String id) {
-  for (int i = 0; i < NUM_CHAT_IDS; i++) {
-    if (id == CHAT_IDS[i]) return true;
+bool autorizado(String id)
+{
+  for (int i = 0; i < NUM_CHAT_IDS; i++)
+  {
+    if (id == CHAT_IDS[i])
+      return true;
   }
   return false;
 }
 
-void obtenerHoraActual(int &hora, int &minuto, int &segundo) {
-  if (wifiConectado) {
-    if (!horaSincronizada || (millis() - ultimaHoraSincronizada > 30 * 60 * 1000)) {
-      if (timeClient.update()) {
+void obtenerHoraActual(int &hora, int &minuto, int &segundo)
+{
+  if (wifiConectado)
+  {
+    if (!horaSincronizada || (millis() - ultimaHoraSincronizada > 30 * 60 * 1000))
+    {
+      if (timeClient.update())
+      {
         hora = timeClient.getHours();
         minuto = timeClient.getMinutes();
         segundo = timeClient.getSeconds();
-        
+
         ultimaHora = hora;
         ultimoMinuto = minuto;
         ultimoSegundo = segundo;
         ultimaHoraSincronizada = millis();
         horaSincronizada = true;
-        
+
         Serial.printf("[NTP] Hora sincronizada: %s\n", formatTime(hora, minuto, segundo).c_str());
         return;
-      } else {
+      }
+      else
+      {
         Serial.println("[NTP] Falló sincronización, usando hora local");
       }
-    } else {
+    }
+    else
+    {
       hora = timeClient.getHours();
       minuto = timeClient.getMinutes();
       segundo = timeClient.getSeconds();
       return;
     }
   }
-  
+
   // FALLBACK: calcular hora basada en última sincronización
   unsigned long tiempoTranscurrido = millis() - ultimaHoraSincronizada;
   unsigned long segundosTotales = (ultimaHora * 3600UL) + (ultimoMinuto * 60UL) + ultimoSegundo;
   segundosTotales += (tiempoTranscurrido / 1000);
-  
+
   hora = (segundosTotales / 3600) % 24;
   minuto = (segundosTotales % 3600) / 60;
   segundo = segundosTotales % 60;
 }
 
 // =================== TAREA FIREBASE ===================
-void firebaseProcessData(AsyncResult &aResult) {
-  if (!aResult.isResult()) return;
+void firebaseProcessData(AsyncResult &aResult)
+{
+  if (!aResult.isResult())
+    return;
 
-  if (aResult.isEvent()) {
-    Serial.printf("[Firebase] Evento: %s, msg: %s, code: %d\n", 
-                  aResult.uid().c_str(), 
-                  aResult.eventLog().message().c_str(), 
+  if (aResult.isEvent())
+  {
+    Serial.printf("[Firebase] Evento: %s, msg: %s, code: %d\n",
+                  aResult.uid().c_str(),
+                  aResult.eventLog().message().c_str(),
                   aResult.eventLog().code());
   }
 
-  if (aResult.isDebug()) {
-    Serial.printf("[Firebase] Debug: %s, msg: %s\n", 
-                  aResult.uid().c_str(), 
+  if (aResult.isDebug())
+  {
+    Serial.printf("[Firebase] Debug: %s, msg: %s\n",
+                  aResult.uid().c_str(),
                   aResult.debug().c_str());
   }
 
-  if (aResult.isError()) {
-    Serial.printf("[Firebase] Error: %s, msg: %s, code: %d\n", 
-                  aResult.uid().c_str(), 
-                  aResult.error().message().c_str(), 
+  if (aResult.isError())
+  {
+    Serial.printf("[Firebase] Error: %s, msg: %s, code: %d\n",
+                  aResult.uid().c_str(),
+                  aResult.error().message().c_str(),
                   aResult.error().code());
   }
 
-  if (aResult.available()) {
+  if (aResult.available())
+  {
     Serial.printf("[Firebase] ✅ Task completado: %s\n", aResult.uid().c_str());
   }
 }
 
-void firebaseControlCallback(AsyncResult &aResult) {
-  if (!aResult.isResult()) return;
+void firebaseControlCallback(AsyncResult &aResult)
+{
+  if (!aResult.isResult())
+    return;
 
-  if (aResult.available()) {
+  if (aResult.available())
+  {
     String valStr = aResult.c_str();
     Serial.printf("[Firebase] Control Válvula: %s\n", valStr.c_str());
-    
+
     bool abrir = (valStr == "true");
-    
-    if (abrir) {
-      if (digitalRead(RELAY_VALVULA) != LOW) {
-         digitalWrite(RELAY_VALVULA, LOW);
-         valvulaManual = true;
-         llenandoTanque = true;
-         Serial.println("[Firebase] 🚰 Válvula ABIERTA (Manual)");
+
+    if (abrir)
+    {
+      if (digitalRead(RELAY_VALVULA) != LOW)
+      {
+        digitalWrite(RELAY_VALVULA, LOW);
+        valvulaManual = true;
+        llenandoTanque = true;
+        Serial.println("[Firebase] 🚰 Válvula ABIERTA (Manual)");
       }
-    } else {
+    }
+    else
+    {
       // Si estaba en manual y nos dicen false, cerramos y volvemos a auto
-      if (valvulaManual) {
+      if (valvulaManual)
+      {
         digitalWrite(RELAY_VALVULA, HIGH);
         valvulaManual = false;
         llenandoTanque = false;
@@ -238,25 +266,33 @@ void firebaseControlCallback(AsyncResult &aResult) {
   }
 }
 
-void firebasePumpCallback(AsyncResult &aResult) {
-  if (!aResult.isResult()) return;
+void firebasePumpCallback(AsyncResult &aResult)
+{
+  if (!aResult.isResult())
+    return;
 
-  if (aResult.available()) {
+  if (aResult.available())
+  {
     String valStr = aResult.c_str();
     Serial.printf("[Firebase] Control Bomba: %s\n", valStr.c_str());
-    
+
     bool encender = (valStr == "true");
-    
-    if (encender) {
-      if (!bombaEncendida) {
-         digitalWrite(RELAY_BOMBA, LOW);
-         bombaManual = true;
-         bombaEncendida = true;
-         Serial.println("[Firebase] 🔌 Bomba ENCENDIDA (Manual)");
+
+    if (encender)
+    {
+      if (!bombaEncendida)
+      {
+        digitalWrite(RELAY_BOMBA, LOW);
+        bombaManual = true;
+        bombaEncendida = true;
+        Serial.println("[Firebase] 🔌 Bomba ENCENDIDA (Manual)");
       }
-    } else {
+    }
+    else
+    {
       // Si estaba en manual y nos dicen false, apagamos y volvemos a auto
-      if (bombaManual) {
+      if (bombaManual)
+      {
         digitalWrite(RELAY_BOMBA, HIGH);
         bombaManual = false;
         bombaEncendida = false;
@@ -266,8 +302,48 @@ void firebasePumpCallback(AsyncResult &aResult) {
   }
 }
 
-void sendDataToFirebase() {
-  if (!firebaseInitialized || !app.ready()) return;
+void firebasePHCallback(AsyncResult &aResult)
+{
+  if (!aResult.isResult())
+    return;
+
+  if (aResult.available())
+  {
+    String valStr = aResult.c_str();
+    Serial.printf("[Firebase] Control pH: %s\n", valStr.c_str());
+
+    if (valStr == "true")
+    {
+      if (MEDIR_PH)
+      {
+        // Leer pH (simple lectura instantánea para el modo manual)
+        int phRaw = analogRead(PH_PIN);
+        float voltage = phRaw * (3.3 / 4095.0);
+        float currentPH = 7.0 + ((voltage - 2.5) / 0.18);
+
+        Serial.printf("[Firebase] 🧪 pH Manual medido: %.2f\n", currentPH);
+
+        // Enviar a nodo específico
+        char payload[128];
+        snprintf(payload, sizeof(payload),
+                 "{\"ph\":%.2f,\"timestamp\":%lu}",
+                 currentPH,
+                 timeClient.getEpochTime());
+
+        object_t jsonObj(payload);
+        Database.push<object_t>(async_client, "/cultivo/ph_manual", jsonObj, firebaseProcessData, "phManualPush");
+
+        // Resetear el trigger
+        Database.set<bool>(async_client, "/cultivo/control/medir_ph", false, firebaseProcessData, "phReset");
+      }
+    }
+  }
+}
+
+void sendDataToFirebase()
+{
+  if (!firebaseInitialized || !app.ready())
+    return;
 
   int hora, minuto, segundo;
   obtenerHoraActual(hora, minuto, segundo);
@@ -308,23 +384,26 @@ void sendDataToFirebase() {
 
   // UNA SOLA ESCRITURA: escribe todo el objeto en /cultivo/datos
   Database.set<object_t>(async_client,
-                        "/cultivo/datos",
-                        jsonObj,
-                        firebaseProcessData,
-                        "fbSingleWrite");
+                         "/cultivo/datos",
+                         jsonObj,
+                         firebaseProcessData,
+                         "fbSingleWrite");
 }
-String normalizeTimestamp(String t) {
+String normalizeTimestamp(String t)
+{
   t.replace(":", "_");
   return t;
 }
 
-void sendHistoricoToFirebase() {
-  if (!firebaseInitialized || !app.ready()) return;
+void sendHistoricoToFirebase()
+{
+  if (!firebaseInitialized || !app.ready())
+    return;
 
   // --- Construir JSON manualmente en buffer ---
   char payload[512];
   int nivel = nivelAguaOK ? 100 : 0;
-  
+
   snprintf(payload, sizeof(payload),
            "{\"humedad_aire\":%d,"
            "\"humedad_suelo\":%d,"
@@ -351,17 +430,18 @@ void sendHistoricoToFirebase() {
       "/cultivo/historico",
       jsonObj,
       firebaseProcessData,
-      "historicoPush"
-  );
+      "historicoPush");
 }
 
-void FirebaseTask(void *pvParameters) {
-  (void) pvParameters;
-  
+void FirebaseTask(void *pvParameters)
+{
+  (void)pvParameters;
+
   Serial.println("[Firebase] Iniciando tarea Firebase...");
-  
+
   // Esperar a que WiFi esté conectado
-  while (!wifiConectado) {
+  while (!wifiConectado)
+  {
     RTOS_DELAY(1000);
   }
 
@@ -377,7 +457,8 @@ void FirebaseTask(void *pvParameters) {
 
   // Esperar autenticación
   Serial.println("[Firebase] Esperando autenticación...");
-  while (!app.ready()) {
+  while (!app.ready())
+  {
     app.loop();
     RTOS_DELAY(100);
   }
@@ -385,21 +466,31 @@ void FirebaseTask(void *pvParameters) {
   firebaseInitialized = true;
   Serial.println("[Firebase] ✅ Autenticación exitosa");
 
-  for (;;) {
+  for (;;)
+  {
     app.loop();
 
-    if (firebaseInitialized && app.ready()) {
+    if (firebaseInitialized && app.ready())
+    {
       unsigned long currentMillis = millis();
-      if (currentMillis - lastFirebaseSend >= FIREBASE_INTERVAL) {
-        lastFirebaseSend = currentMillis;
+      if (currentMillis - lastFirebaseDataSend >= FIREBASE_DATA_INTERVAL)
+      {
+        lastFirebaseDataSend = currentMillis;
         sendDataToFirebase();
+      }
+
+      if (currentMillis - lastFirebaseHistorySend >= FIREBASE_HISTORY_INTERVAL)
+      {
+        lastFirebaseHistorySend = currentMillis;
         sendHistoricoToFirebase();
       }
 
-      if (currentMillis - lastFirebaseControlRead >= FIREBASE_CONTROL_INTERVAL) {
+      if (currentMillis - lastFirebaseControlRead >= FIREBASE_CONTROL_INTERVAL)
+      {
         lastFirebaseControlRead = currentMillis;
         Database.get(async_client, "/cultivo/control/valvula", firebaseControlCallback, "fbControlRead");
         Database.get(async_client, "/cultivo/control/bomba", firebasePumpCallback, "fbPumpRead");
+        Database.get(async_client, "/cultivo/control/medir_ph", firebasePHCallback, "fbPHRead");
       }
     }
 
@@ -409,28 +500,32 @@ void FirebaseTask(void *pvParameters) {
 
 // =================== TAREAS EXISTENTES (MODIFICADAS) ===================
 // --- Tarea de Sensores ---
-void SensoresTask(void *pvParameters) {
-  (void) pvParameters;
+void SensoresTask(void *pvParameters)
+{
+  (void)pvParameters;
 
   pinMode(PH_PIN, INPUT);
   pinMode(SOIL_PIN, INPUT);
   pinMode(NIVEL_PIN, INPUT_PULLUP);
   dht.begin();
-  
+
   Serial.println("[Sensores] Tarea iniciada");
 
   unsigned long lastSensorRead = 0;
   unsigned long lastPrint = 0;
 
-  for (;;) {
+  for (;;)
+  {
     unsigned long currentMillis = millis();
-    
-    if (currentMillis - lastSensorRead >= 2000) {
+
+    if (currentMillis - lastSensorRead >= 2000)
+    {
       lastSensorRead = currentMillis;
-      
+
       // Leer sensor de nivel
       bool nivelLeido = (digitalRead(NIVEL_PIN) == LOW);
-      if (nivelLeido != nivelAguaOK) {
+      if (nivelLeido != nivelAguaOK)
+      {
         nivelAguaOK = nivelLeido;
         Serial.printf("[Sensores] Nivel agua: %s\n", nivelAguaOK ? "OK" : "BAJO");
       }
@@ -439,8 +534,9 @@ void SensoresTask(void *pvParameters) {
       int soilRaw = analogRead(SOIL_PIN);
       int soilPercent = map(soilRaw, SOIL_DRY_VALUE, SOIL_WET_VALUE, 0, 100);
       soilPercent = constrain(soilPercent, 0, 100);
-      
-      if (soilPercent != lastSoilPercent) {
+
+      if (soilPercent != lastSoilPercent)
+      {
         lastSoilPercent = soilPercent;
         lastSoil = soilRaw;
       }
@@ -448,40 +544,45 @@ void SensoresTask(void *pvParameters) {
       // Leer DHT22
       float temp = dht.readTemperature();
       float hum = dht.readHumidity();
-      
-      if (!isnan(temp)) lastTemp = temp;
-      if (!isnan(hum)) lastHum = hum;
+
+      if (!isnan(temp))
+        lastTemp = temp;
+      if (!isnan(hum))
+        lastHum = hum;
 
       // Leer pH
-      if (MEDIR_PH) {
+      if (MEDIR_PH)
+      {
         int phRaw = analogRead(PH_PIN);
         float voltage = phRaw * (3.3 / 4095.0);
         lastPH = 7.0 + ((voltage - 2.5) / 0.18);
       }
     }
 
-    if (currentMillis - lastPrint >= 10000) {
+    if (currentMillis - lastPrint >= 10000)
+    {
       lastPrint = currentMillis;
-      
+
       int hora, minuto, segundo;
       obtenerHoraActual(hora, minuto, segundo);
       String timestamp = formatTime(hora, minuto, segundo);
-      
+
       String modo = wifiConectado ? "" : " [SIN WIFI]";
       String ntpStatus = horaSincronizada ? " [NTP OK]" : " [HORA LOCAL]";
-      
+
       Serial.printf("[%s] pH=%.2f, Humedad=%d%%, Temp=%.1f°C, HumAire=%.1f%%, Nivel=%s%s%s\n",
-              timestamp.c_str(), lastPH, lastSoilPercent, 
-              lastTemp, lastHum, nivelAguaOK ? "OK" : "BAJO", modo.c_str(), ntpStatus.c_str());
+                    timestamp.c_str(), lastPH, lastSoilPercent,
+                    lastTemp, lastHum, nivelAguaOK ? "OK" : "BAJO", modo.c_str(), ntpStatus.c_str());
     }
 
     RTOS_DELAY(500);
   }
 }
 
-// --- Tarea de Riego --- 
-void RiegoTask(void *pvParameters) {
-  (void) pvParameters;
+// --- Tarea de Riego ---
+void RiegoTask(void *pvParameters)
+{
+  (void)pvParameters;
 
   pinMode(RELAY_BOMBA, OUTPUT);
   pinMode(RELAY_VALVULA, OUTPUT);
@@ -496,33 +597,41 @@ void RiegoTask(void *pvParameters) {
   bool extemporaneoRealizado[3] = {false, false, false};
   const unsigned long DURACION_EXTEMPORANEO = 4 * 60 * 1000; // 4 minutos
 
-  for (;;) {
+  for (;;)
+  {
     unsigned long currentMillis = millis();
-    
-    if (currentMillis - lastControlTime >= 2000) {
+
+    if (currentMillis - lastControlTime >= 2000)
+    {
       lastControlTime = currentMillis;
-      
+
       int horaActual, minutoActual, segundoActual;
       obtenerHoraActual(horaActual, minutoActual, segundoActual);
 
       // RESETEAR MARCAS DE RIEGOS EXTRA A MEDIA NOCHE
-      if (horaActual == 0 && minutoActual == 0 && segundoActual < 5) {
-        for (int i = 0; i < 3; i++) extemporaneoRealizado[i] = false;
+      if (horaActual == 0 && minutoActual == 0 && segundoActual < 5)
+      {
+        for (int i = 0; i < 3; i++)
+          extemporaneoRealizado[i] = false;
       }
-      
-      if (bombaManual) continue;
+
+      if (bombaManual)
+        continue;
 
       // CONTROL DE VÁLVULA
-      if (!valvulaManual) {
+      if (!valvulaManual)
+      {
         bool dentroHorarioLlenado = (horaActual >= HORA_INICIO_LLENADO || horaActual < HORA_FIN_LLENADO);
 
-        if (dentroHorarioLlenado && !nivelAguaOK && !llenandoTanque) {
+        if (dentroHorarioLlenado && !nivelAguaOK && !llenandoTanque)
+        {
           Serial.println("[Riego] Iniciando llenado automático");
           llenandoTanque = true;
           digitalWrite(RELAY_VALVULA, LOW);
         }
-        
-        if (llenandoTanque && (nivelAguaOK || !dentroHorarioLlenado)) {
+
+        if (llenandoTanque && (nivelAguaOK || !dentroHorarioLlenado))
+        {
           Serial.println("[Riego] Deteniendo llenado automático");
           digitalWrite(RELAY_VALVULA, HIGH);
           llenandoTanque = false;
@@ -532,9 +641,11 @@ void RiegoTask(void *pvParameters) {
       // CONTROL DE RIEGOS EXTEMPORÁNEOS
       int horasExt[3] = {HORA_ext_ini1, HORA_ext_ini2, HORA_ext_ini3};
 
-      for (int i = 0; i < 3; i++) {
-        if (!extemporaneoRealizado[i] && horaActual == horasExt[i] && minutoActual == 0) {
-          Serial.printf("[Riego] 💦 Iniciando riego extemporáneo %d a las %02d:00\n", i+1, horasExt[i]);
+      for (int i = 0; i < 3; i++)
+      {
+        if (!extemporaneoRealizado[i] && horaActual == horasExt[i] && minutoActual == 0)
+        {
+          Serial.printf("[Riego] 💦 Iniciando riego extemporáneo %d a las %02d:00\n", i + 1, horasExt[i]);
           extemporaneoActivo = true;
           inicioExtemporaneo = currentMillis;
           bombaEncendida = true;
@@ -543,8 +654,10 @@ void RiegoTask(void *pvParameters) {
         }
       }
 
-      if (extemporaneoActivo) {
-        if (currentMillis - inicioExtemporaneo >= DURACION_EXTEMPORANEO) {
+      if (extemporaneoActivo)
+      {
+        if (currentMillis - inicioExtemporaneo >= DURACION_EXTEMPORANEO)
+        {
           extemporaneoActivo = false;
           bombaEncendida = false;
           digitalWrite(RELAY_BOMBA, HIGH);
@@ -554,32 +667,42 @@ void RiegoTask(void *pvParameters) {
 
       // SISTEMA DE RIEGO PRINCIPAL
       bool dentroHorarioRiego = (horaActual >= HORA_INICIO_RIEGO && horaActual < HORA_FIN_RIEGO);
-      
-      if (dentroHorarioRiego && !extemporaneoActivo) {
-        if (!cicloActivo) {
+
+      if (dentroHorarioRiego && !extemporaneoActivo)
+      {
+        if (!cicloActivo)
+        {
           cicloActivo = true;
           bombaEncendida = true;
           cicloStart = currentMillis;
           digitalWrite(RELAY_BOMBA, LOW);
-          Serial.printf("[Riego] 💧 BOMBA ENCENDIDA - Ciclo %lu min encendido / %lu min apagado\n", 
-                       TIEMPO_RIEGO/60000, TIEMPO_DESCANSO/60000);
-        } else {
+          Serial.printf("[Riego] 💧 BOMBA ENCENDIDA - Ciclo %lu min encendido / %lu min apagado\n",
+                        TIEMPO_RIEGO / 60000, TIEMPO_DESCANSO / 60000);
+        }
+        else
+        {
           unsigned long tiempoTranscurrido = currentMillis - cicloStart;
-          
-          if (bombaEncendida && tiempoTranscurrido >= TIEMPO_RIEGO) {
+
+          if (bombaEncendida && tiempoTranscurrido >= TIEMPO_RIEGO)
+          {
             bombaEncendida = false;
             cicloStart = currentMillis;
             digitalWrite(RELAY_BOMBA, HIGH);
-            Serial.printf("[Riego] 💧 Bomba APAGADA - Descanso %lu min\n", TIEMPO_DESCANSO/60000);
-          } else if (!bombaEncendida && tiempoTranscurrido >= TIEMPO_DESCANSO) {
+            Serial.printf("[Riego] 💧 Bomba APAGADA - Descanso %lu min\n", TIEMPO_DESCANSO / 60000);
+          }
+          else if (!bombaEncendida && tiempoTranscurrido >= TIEMPO_DESCANSO)
+          {
             bombaEncendida = true;
             cicloStart = currentMillis;
             digitalWrite(RELAY_BOMBA, LOW);
-            Serial.printf("[Riego] 💧 BOMBA ENCENDIDA - Ciclo %lu min\n", TIEMPO_RIEGO/60000);
+            Serial.printf("[Riego] 💧 BOMBA ENCENDIDA - Ciclo %lu min\n", TIEMPO_RIEGO / 60000);
           }
         }
-      } else if (!dentroHorarioRiego && !extemporaneoActivo) {
-        if (cicloActivo || bombaEncendida) {
+      }
+      else if (!dentroHorarioRiego && !extemporaneoActivo)
+      {
+        if (cicloActivo || bombaEncendida)
+        {
           cicloActivo = false;
           bombaEncendida = false;
           digitalWrite(RELAY_BOMBA, HIGH);
@@ -593,8 +716,9 @@ void RiegoTask(void *pvParameters) {
 }
 
 // --- Tarea WiFi ---
-void WifiTask(void *pvParameters) {
-  (void) pvParameters;
+void WifiTask(void *pvParameters)
+{
+  (void)pvParameters;
 
   pinMode(LED_WIFI_PIN, OUTPUT);
   digitalWrite(LED_WIFI_PIN, LOW);
@@ -603,48 +727,57 @@ void WifiTask(void *pvParameters) {
   bool conectado = false;
   unsigned long lastReconnectAttempt = 0;
 
-  for (;;) {
+  for (;;)
+  {
     unsigned long currentMillis = millis();
-    
-    if (WiFi.status() == WL_CONNECTED) {
-      if (!conectado) {
+
+    if (WiFi.status() == WL_CONNECTED)
+    {
+      if (!conectado)
+      {
         conectado = true;
         wifiConectado = true;
         digitalWrite(LED_WIFI_PIN, HIGH);
         Serial.println("[WiFi] ✅ CONECTADO");
         Serial.print("[WiFi] IP: ");
         Serial.println(WiFi.localIP());
-        
+
         timeClient.begin();
         RTOS_DELAY(1000);
-        
-        if (timeClient.update()) {
+
+        if (timeClient.update())
+        {
           ultimaHora = timeClient.getHours();
           ultimoMinuto = timeClient.getMinutes();
           ultimoSegundo = timeClient.getSeconds();
           ultimaHoraSincronizada = currentMillis;
           horaSincronizada = true;
-          Serial.printf("[NTP] ✅ Hora inicial: %s\n", 
-                       formatTime(ultimaHora, ultimoMinuto, ultimoSegundo).c_str());
-        } else {
+          Serial.printf("[NTP] ✅ Hora inicial: %s\n",
+                        formatTime(ultimaHora, ultimoMinuto, ultimoSegundo).c_str());
+        }
+        else
+        {
           Serial.println("[NTP]  Falló sincronización inicial");
         }
       }
-      
+
       digitalWrite(LED_WIFI_PIN, HIGH);
-      
-    } else {
-      if (conectado) {
+    }
+    else
+    {
+      if (conectado)
+      {
         conectado = false;
         wifiConectado = false;
         horaSincronizada = false;
         firebaseInitialized = false;
         Serial.println("[WiFi]  DESCONECTADO");
       }
-      
+
       digitalWrite(LED_WIFI_PIN, (currentMillis % 2000 < 1000) ? HIGH : LOW);
-      
-      if (currentMillis - lastReconnectAttempt >= 30000) {
+
+      if (currentMillis - lastReconnectAttempt >= 30000)
+      {
         Serial.println("[WiFi] 🔄 Intentando reconectar...");
         WiFi.disconnect();
         WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
@@ -657,53 +790,62 @@ void WifiTask(void *pvParameters) {
 }
 
 // --- Tarea Telegram ---
-void TelegramTask(void *pvParameters) {
-  (void) pvParameters;
+void TelegramTask(void *pvParameters)
+{
+  (void)pvParameters;
   client.setInsecure();
   Serial.println("[Telegram] Tarea iniciada");
   bool primerMensajeEnviado = false;
   unsigned long lastTelegramCheck = 0;
 
-  for (;;) {
+  for (;;)
+  {
     unsigned long currentMillis = millis();
-    
-    if (wifiConectado) {
-      if (!primerMensajeEnviado) {
+
+    if (wifiConectado)
+    {
+      if (!primerMensajeEnviado)
+      {
         String ip = WiFi.localIP().toString();
         String mensaje = "🤖 *Sistema de Riego Conectado!* 🌱\n\n";
         mensaje += "📡 IP: " + ip + "\n";
         mensaje += "🇨🇴 *Zona Horaria:* Colombia (UTC-5)\n";
         mensaje += "⏰ *Hora Sistema:* " + formatTime(ultimaHora, ultimoMinuto, ultimoSegundo) + "\n";
         mensaje += "💧 *Modo:* Riego automático \n";
-        mensaje += "⏱️ *Ciclo:* " + String(TIEMPO_RIEGO/60000) + "min ON / " + String(TIEMPO_DESCANSO/60000) + "min OFF\n";
+        mensaje += "⏱️ *Ciclo:* " + String(TIEMPO_RIEGO / 60000) + "min ON / " + String(TIEMPO_DESCANSO / 60000) + "min OFF\n";
         mensaje += "📊 *Firebase:* " + String(firebaseInitialized ? "✅ CONECTADO" : "⏳ CONECTANDO") + "\n\n";
         mensaje += "Usa /help para ver comandos";
-        
+
         bot.sendMessage(CHAT_ID, mensaje, "Markdown");
         primerMensajeEnviado = true;
         Serial.println("[Telegram] Mensaje de bienvenida enviado");
       }
 
-      if (currentMillis - lastTelegramCheck >= 3000) {
+      if (currentMillis - lastTelegramCheck >= 3000)
+      {
         lastTelegramCheck = currentMillis;
-        
-        try {
+
+        try
+        {
           int numNewMessages = bot.getUpdates(bot.last_message_received + 1);
-          
-          if (numNewMessages > 0) {
-             Serial.printf("[Telegram] %d mensajes nuevos\n", numNewMessages);
-            
-            for (int i = 0; i < numNewMessages; i++) {
+
+          if (numNewMessages > 0)
+          {
+            Serial.printf("[Telegram] %d mensajes nuevos\n", numNewMessages);
+
+            for (int i = 0; i < numNewMessages; i++)
+            {
               String chat_id = String(bot.messages[i].chat_id);
               String text = bot.messages[i].text;
 
-              if (!autorizado(chat_id)) {
+              if (!autorizado(chat_id))
+              {
                 bot.sendMessage(chat_id, "⛔ Acceso denegado", "");
                 continue;
               }
 
-              
-              if (text == "/start" || text == "/help") {
+              if (text == "/start" || text == "/help")
+              {
                 String welcome = "🌱 *Sistema de Riego Automático* 🤖\n\n";
                 welcome += "💧 *MODO ESPECIAL:* Riego \n\n";
                 welcome += "📋 *Comandos:*\n";
@@ -716,7 +858,8 @@ void TelegramTask(void *pvParameters) {
                 welcome += "/help - Ayuda";
                 bot.sendMessage(chat_id, welcome, "Markdown");
               }
-              else if (text == "/estado") {
+              else if (text == "/estado")
+              {
                 int hora, minuto, segundo;
                 obtenerHoraActual(hora, minuto, segundo);
                 String estado = "📊 *ESTADO DEL SISTEMA*\n";
@@ -733,36 +876,41 @@ void TelegramTask(void *pvParameters) {
                 estado += "📊 *Firebase:* " + String(firebaseInitialized ? "✅ CONECTADO" : "❌ DESCONECTADO") + "\n";
                 bot.sendMessage(chat_id, estado, "Markdown");
               }
-              else if (text == "/abrirvalvula") {
+              else if (text == "/abrirvalvula")
+              {
                 digitalWrite(RELAY_VALVULA, LOW);
                 valvulaManual = true;
                 llenandoTanque = true;
                 bot.sendMessage(chat_id, "✅ *Válvula abierta en modo MANUAL*\n\nSe mantendrá abierta hasta que uses /cerrarvalvula", "Markdown");
               }
-              else if (text == "/cerrarvalvula") {
+              else if (text == "/cerrarvalvula")
+              {
                 digitalWrite(RELAY_VALVULA, HIGH);
                 valvulaManual = false;
                 llenandoTanque = false;
                 bot.sendMessage(chat_id, " *Válvula cerrada - Modo AUTOMÁTICO activado*", "Markdown");
               }
-              else if (text == "/encenderbomba") {
+              else if (text == "/encenderbomba")
+              {
                 digitalWrite(RELAY_BOMBA, LOW);
                 bombaManual = true;
                 bombaEncendida = true;
                 bot.sendMessage(chat_id, " *Bomba abierta en modo MANUAL*\n\nSe mantendrá abierta hasta que uses /apagarbomba", "Markdown");
               }
-              else if (text == "/apagarbomba") {
+              else if (text == "/apagarbomba")
+              {
                 digitalWrite(RELAY_BOMBA, HIGH);
                 bombaManual = false;
                 bombaEncendida = false;
                 bot.sendMessage(chat_id, " *BOMBA APAGADA*\n\nModo AUTOMÁTICO restaurado", "Markdown");
               }
-             
-              else if (text == "/config") {
+
+              else if (text == "/config")
+              {
                 String config = "⚙️ *CONFIGURACIÓN ACTUAL*\n\n";
                 config += "🕒 *Horario Riego:* " + String(HORA_INICIO_RIEGO) + ":00 - " + String(HORA_FIN_RIEGO) + ":00\n";
                 config += "💧 *Horario Llenado:* " + String(HORA_INICIO_LLENADO) + ":00 - " + String(HORA_FIN_LLENADO) + ":00\n";
-                config += "⏱️ *Ciclo Riego:* " + String(TIEMPO_RIEGO/60000) + "min ON / " + String(TIEMPO_DESCANSO/60000) + "min OFF\n";
+                config += "⏱️ *Ciclo Riego:* " + String(TIEMPO_RIEGO / 60000) + "min ON / " + String(TIEMPO_DESCANSO / 60000) + "min OFF\n";
                 config += "💡 *MODO ESPECIAL:* Riego SIN verificación de nivel\n";
                 config += "🚰 *Modo Bomba:* " + String(bombaManual ? "MANUAL" : "AUTOMÁTICO");
                 config += "🚰 *Modo Válvula:* " + String(valvulaManual ? "MANUAL" : "AUTOMÁTICO");
@@ -771,11 +919,15 @@ void TelegramTask(void *pvParameters) {
               }
             }
           }
-        } catch (...) {
+        }
+        catch (...)
+        {
           Serial.println("[Telegram] Error temporal");
         }
       }
-    } else {
+    }
+    else
+    {
       primerMensajeEnviado = false;
     }
 
@@ -784,15 +936,16 @@ void TelegramTask(void *pvParameters) {
 }
 
 // =================== SETUP ===================
-void setup() {
+void setup()
+{
   Serial.begin(115200);
   delay(2000);
-  
+
   Serial.println("\n" + String(80, '='));
   Serial.println("🌱 SISTEMA DE RIEGO + TELEGRAM + FIREBASE 🤖");
   Serial.println("🇨🇴 Zona Horaria: Colombia (UTC-5)");
   Serial.println("💧 MODO: Riego automático");
-  Serial.println("⏱️  Ciclo: " + String(TIEMPO_RIEGO/60000) + "min ON / " + String(TIEMPO_DESCANSO/60000) + "min OFF");
+  Serial.println("⏱️  Ciclo: " + String(TIEMPO_RIEGO / 60000) + "min ON / " + String(TIEMPO_DESCANSO / 60000) + "min OFF");
   Serial.println("📊 Firebase: Habilitado cada minuto");
   Serial.println(String(80, '='));
 
@@ -822,21 +975,23 @@ void setup() {
   Serial.println("✅ Sistema iniciado - Riego automático + Firebase activos");
 }
 
-void loop() {
+void loop()
+{
   static unsigned long lastStatus = 0;
-  if (millis() - lastStatus > 30000) {
+  if (millis() - lastStatus > 30000)
+  {
     int hora, minuto, segundo;
     obtenerHoraActual(hora, minuto, segundo);
-    Serial.printf("[Sistema] Hora: %s, WiFi: %s, NTP: %s, Firebase: %s, Bomba: %s, Válvula: %s %s\n", 
+    Serial.printf("[Sistema] Hora: %s, WiFi: %s, NTP: %s, Firebase: %s, Bomba: %s, Válvula: %s %s\n",
                   formatTime(hora, minuto, segundo).c_str(),
                   wifiConectado ? "OK" : "NO",
-                  horaSincronizada ? "OK" : "LOCAL", 
+                  horaSincronizada ? "OK" : "LOCAL",
                   firebaseInitialized ? "OK" : "NO",
                   bombaEncendida ? "ON" : "OFF",
                   (digitalRead(RELAY_VALVULA) == LOW) ? "OPEN" : "CLOSED",
                   valvulaManual ? "(MANUAL)" : "(AUTO)");
     lastStatus = millis();
   }
-  
+
   RTOS_DELAY(5000);
 }
