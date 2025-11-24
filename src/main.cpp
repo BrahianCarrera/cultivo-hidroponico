@@ -89,7 +89,12 @@ volatile bool bombaEncendida = false;
 volatile bool llenandoTanque = false;
 volatile bool valvulaManual = false;
 volatile bool bombaManual = false;
+volatile bool valvulaManual = false;
+volatile bool bombaManual = false;
 
+// Control de tiempo
+volatile unsigned long ultimaHoraSincronizada = 0;
+volatile int ultimaHora = 7;
 // Control de tiempo
 volatile unsigned long ultimaHoraSincronizada = 0;
 volatile int ultimaHora = 7;
@@ -100,6 +105,8 @@ volatile bool horaSincronizada = false;
 // Configuraciones del usuario
 volatile unsigned long TIEMPO_RIEGO = 10 * 60 * 1000;
 volatile unsigned long TIEMPO_DESCANSO = 8 * 60 * 1000;
+volatile unsigned long TIEMPO_RIEGO = 10 * 60 * 1000;
+volatile unsigned long TIEMPO_DESCANSO = 8 * 60 * 1000;
 volatile int HORA_INICIO_RIEGO = 7;
 volatile int HORA_FIN_RIEGO = 17;
 volatile int HORA_INICIO_LLENADO = 18;
@@ -107,8 +114,14 @@ volatile int HORA_FIN_LLENADO = 6;
 volatile int HORA_ext_ini1 = 21;
 volatile int HORA_ext_ini2 = 3;
 volatile int HORA_ext_ini3 = 23;
+volatile int HORA_ext_ini1 = 21;
+volatile int HORA_ext_ini2 = 3;
+volatile int HORA_ext_ini3 = 23;
 volatile bool MEDIR_PH = true;
 
+// Sensor de humedad del suelo
+volatile int SOIL_WET_VALUE = 1200;
+volatile int SOIL_DRY_VALUE = 4095;
 // Sensor de humedad del suelo
 volatile int SOIL_WET_VALUE = 1200;
 volatile int SOIL_DRY_VALUE = 4095;
@@ -588,6 +601,7 @@ void SensoresTask(void *pvParameters)
     }
 
     RTOS_DELAY(500);
+    RTOS_DELAY(500);
   }
 }
 
@@ -730,6 +744,7 @@ void RiegoTask(void *pvParameters)
     }
 
     RTOS_DELAY(500);
+    RTOS_DELAY(500);
   }
 }
 
@@ -756,6 +771,7 @@ void WifiTask(void *pvParameters)
         conectado = true;
         wifiConectado = true;
         digitalWrite(LED_WIFI_PIN, HIGH);
+        Serial.println("[WiFi] ✅ CONECTADO");
         Serial.println("[WiFi] ✅ CONECTADO");
         Serial.print("[WiFi] IP: ");
         Serial.println(WiFi.localIP());
@@ -799,6 +815,7 @@ void WifiTask(void *pvParameters)
         Serial.println("[WiFi] 🔄 Intentando reconectar...");
         WiFi.disconnect();
         WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+        lastReconnectAttempt = currentMillis;
         lastReconnectAttempt = currentMillis;
       }
     }
@@ -970,10 +987,21 @@ void setup()
   Serial.println(String(80, '='));
 
   // Inicializar tiempo por defecto
+  // Inicializar tiempo por defecto
   ultimaHora = HORA_INICIO_RIEGO;
   ultimoMinuto = 0;
   ultimoSegundo = 0;
   ultimaHoraSincronizada = millis();
+
+  // Configurar pines
+  pinMode(RELAY_BOMBA, OUTPUT);
+  pinMode(RELAY_VALVULA, OUTPUT);
+  pinMode(LED_WIFI_PIN, OUTPUT);
+  digitalWrite(RELAY_BOMBA, HIGH);
+  digitalWrite(RELAY_VALVULA, HIGH);
+  digitalWrite(LED_WIFI_PIN, LOW);
+
+  dht.begin();
 
   // Configurar pines
   pinMode(RELAY_BOMBA, OUTPUT);
@@ -991,7 +1019,13 @@ void setup()
   xTaskCreatePinnedToCore(WifiTask, "WiFi", 6144, NULL, 1, &TaskWifiHandle, 0);
   xTaskCreatePinnedToCore(TelegramTask, "Telegram", 8192, NULL, 1, &TaskTelegramHandle, 1);
   xTaskCreatePinnedToCore(FirebaseTask, "Firebase", 8192, NULL, 1, &TaskFirebaseHandle, 1);
+  xTaskCreatePinnedToCore(SensoresTask, "Sensores", 6144, NULL, 1, &TaskSensorsHandle, 1);
+  xTaskCreatePinnedToCore(RiegoTask, "Riego", 6144, NULL, 2, &TaskRiegoHandle, 1);
+  xTaskCreatePinnedToCore(WifiTask, "WiFi", 6144, NULL, 1, &TaskWifiHandle, 0);
+  xTaskCreatePinnedToCore(TelegramTask, "Telegram", 8192, NULL, 1, &TaskTelegramHandle, 1);
+  xTaskCreatePinnedToCore(FirebaseTask, "Firebase", 8192, NULL, 1, &TaskFirebaseHandle, 1);
 
+  Serial.println("✅ Sistema iniciado - Riego automático + Firebase activos");
   Serial.println("✅ Sistema iniciado - Riego automático + Firebase activos");
 }
 
