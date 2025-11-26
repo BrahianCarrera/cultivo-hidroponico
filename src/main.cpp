@@ -5,6 +5,7 @@
 #include "DHT.h"
 #include <WiFiClientSecure.h>
 #include <UniversalTelegramBot.h>
+#include <ArduinoJson.h>
 
 // =================== CONFIGURACIÓN FIREBASE ===================
 #define ENABLE_USER_AUTH
@@ -32,8 +33,8 @@ unsigned long lastFirebaseControlRead = 0;
 const unsigned long FIREBASE_CONTROL_INTERVAL = 5000; // 5 segundos
 
 // =================== CONFIGURACIÓN ===================
-#define WIFI_SSID "Poco Andres"
-#define WIFI_PASSWORD "Andres1999"
+#define WIFI_SSID "Paulina"
+#define WIFI_PASSWORD "Paulina1208"
 
 // Pines sensores y actuadores
 #define PH_PIN 10
@@ -80,21 +81,16 @@ volatile float lastTemp = 0.0;
 volatile float lastHum = 0.0;
 volatile bool nivelAguaOK = false;
 volatile bool wifiConectado = false;
+volatile bool medirPHFlag = false;
 
 // Control de sistema
 volatile bool cicloActivo = false;
 volatile unsigned long cicloStart = 0;
-volatile unsigned long lastPumpActivation = 0;
 volatile bool bombaEncendida = false;
 volatile bool llenandoTanque = false;
-volatile bool valvulaManual = false;
-volatile bool bombaManual = false;
-volatile bool valvulaManual = false;
+volatile bool valvulaManual = true;
 volatile bool bombaManual = false;
 
-// Control de tiempo
-volatile unsigned long ultimaHoraSincronizada = 0;
-volatile int ultimaHora = 7;
 // Control de tiempo
 volatile unsigned long ultimaHoraSincronizada = 0;
 volatile int ultimaHora = 7;
@@ -105,8 +101,6 @@ volatile bool horaSincronizada = false;
 // Configuraciones del usuario
 volatile unsigned long TIEMPO_RIEGO = 10 * 60 * 1000;
 volatile unsigned long TIEMPO_DESCANSO = 8 * 60 * 1000;
-volatile unsigned long TIEMPO_RIEGO = 10 * 60 * 1000;
-volatile unsigned long TIEMPO_DESCANSO = 8 * 60 * 1000;
 volatile int HORA_INICIO_RIEGO = 7;
 volatile int HORA_FIN_RIEGO = 17;
 volatile int HORA_INICIO_LLENADO = 18;
@@ -114,14 +108,8 @@ volatile int HORA_FIN_LLENADO = 6;
 volatile int HORA_ext_ini1 = 21;
 volatile int HORA_ext_ini2 = 3;
 volatile int HORA_ext_ini3 = 23;
-volatile int HORA_ext_ini1 = 21;
-volatile int HORA_ext_ini2 = 3;
-volatile int HORA_ext_ini3 = 23;
 volatile bool MEDIR_PH = true;
 
-// Sensor de humedad del suelo
-volatile int SOIL_WET_VALUE = 1200;
-volatile int SOIL_DRY_VALUE = 4095;
 // Sensor de humedad del suelo
 volatile int SOIL_WET_VALUE = 1200;
 volatile int SOIL_DRY_VALUE = 4095;
@@ -134,24 +122,6 @@ String formatTime(int hours, int minutes, int seconds)
   String m = minutes < 10 ? "0" + String(minutes) : String(minutes);
   String s = seconds < 10 ? "0" + String(seconds) : String(seconds);
   return h + ":" + m + ":" + s;
-}
-
-String getISOTime()
-{
-  unsigned long epochTime = timeClient.getEpochTime();
-  struct tm *ptm = gmtime((time_t *)&epochTime);
-
-  char buf[30];
-  // Formato ISO 8601: YYYY-MM-DDTHH:MM:SSZ
-  snprintf(buf, sizeof(buf), "%04d-%02d-%02dT%02d:%02d:%02dZ",
-           ptm->tm_year + 1900,
-           ptm->tm_mon + 1,
-           ptm->tm_mday,
-           ptm->tm_hour,
-           ptm->tm_min,
-           ptm->tm_sec);
-
-  return String(buf);
 }
 
 bool autorizado(String id)
@@ -217,7 +187,7 @@ void firebaseProcessData(AsyncResult &aResult)
 
   if (aResult.isEvent())
   {
-    Serial.printf("[Firebase] Evento: %s, msg: %s, code: %d\n",
+    Serial.printf("[Firebase] Eventos: %s, msg: %s, code: %d\n",
                   aResult.uid().c_str(),
                   aResult.eventLog().message().c_str(),
                   aResult.eventLog().code());
@@ -251,15 +221,16 @@ void firebaseControlCallback(AsyncResult &aResult)
 
   if (aResult.available())
   {
-    String valStr = aResult.c_str();
+    String valStr = String(aResult.payload());
     Serial.printf("[Firebase] Control Válvula: %s\n", valStr.c_str());
 
-    bool abrir = (valStr == "true");
+    bool abrir = (valStr.equals("true"));
 
     if (abrir)
     {
       if (digitalRead(RELAY_VALVULA) != LOW)
       {
+        Serial.println("[Firebase] abriendo válvula...");
         digitalWrite(RELAY_VALVULA, LOW);
         valvulaManual = true;
         llenandoTanque = true;
@@ -268,9 +239,9 @@ void firebaseControlCallback(AsyncResult &aResult)
     }
     else
     {
-      // Si estaba en manual y nos dicen false, cerramos y volvemos a auto
       if (valvulaManual)
       {
+        Serial.println("[Firebase] Cerrando válvula...");
         digitalWrite(RELAY_VALVULA, HIGH);
         valvulaManual = false;
         llenandoTanque = false;
@@ -280,15 +251,6 @@ void firebaseControlCallback(AsyncResult &aResult)
   }
 }
 
-void sendPumpActivationToFirebase()
-{
-  if (!firebaseInitialized || !app.ready())
-    return;
-
-  // Enviar timestamp de última activación
-  Database.set<number_t>(async_client, "/cultivo/estado/ultima_bomba", number_t(lastPumpActivation), firebaseProcessData, "pumpTimeSet");
-}
-
 void firebasePumpCallback(AsyncResult &aResult)
 {
   if (!aResult.isResult())
@@ -296,20 +258,19 @@ void firebasePumpCallback(AsyncResult &aResult)
 
   if (aResult.available())
   {
-    String valStr = aResult.c_str();
+    String valStr = String(aResult.payload());
     Serial.printf("[Firebase] Control Bomba: %s\n", valStr.c_str());
 
-    bool encender = (valStr == "true");
+    bool encender = valStr.equals("true");
 
     if (encender)
     {
       if (!bombaEncendida)
       {
+        Serial.println("[Firebase] encendiendo bomba...");
         digitalWrite(RELAY_BOMBA, LOW);
         bombaManual = true;
         bombaEncendida = true;
-        lastPumpActivation = timeClient.getEpochTime();
-        sendPumpActivationToFirebase();
         Serial.println("[Firebase] 🔌 Bomba ENCENDIDA (Manual)");
       }
     }
@@ -318,6 +279,7 @@ void firebasePumpCallback(AsyncResult &aResult)
       // Si estaba en manual y nos dicen false, apagamos y volvemos a auto
       if (bombaManual)
       {
+        Serial.println("[Firebase] apagando bomba...");
         digitalWrite(RELAY_BOMBA, HIGH);
         bombaManual = false;
         bombaEncendida = false;
@@ -329,50 +291,34 @@ void firebasePumpCallback(AsyncResult &aResult)
 
 void firebasePHCallback(AsyncResult &aResult)
 {
-  if (!aResult.isResult())
+  if (!aResult.isResult() || !aResult.available())
     return;
 
-  if (aResult.available())
+  if (String(aResult.payload()) == "true")
   {
-    String valStr = aResult.c_str();
-    Serial.printf("[Firebase] Control pH: %s\n", valStr.c_str());
-
-    if (valStr == "true")
-    {
-      if (MEDIR_PH)
-      {
-        // Leer pH (simple lectura instantánea para el modo manual)
-        int phRaw = analogRead(PH_PIN);
-        float voltage = phRaw * (3.3 / 4095.0);
-        float currentPH = 7.0 + ((voltage - 2.5) / 0.18);
-
-        Serial.printf("[Firebase] 🧪 pH Manual medido: %.2f\n", currentPH);
-
-        // Enviar a nodo específico
-        char payload[128];
-        snprintf(payload, sizeof(payload),
-                 "{\"ph\":%.2f,\"timestamp\":%lu}",
-                 currentPH,
-                 timeClient.getEpochTime());
-
-        object_t jsonObj(payload);
-        Database.push<object_t>(async_client, "/cultivo/ph_manual", jsonObj, firebaseProcessData, "phManualPush");
-
-        // Resetear el trigger
-        Database.set<bool>(async_client, "/cultivo/control/medir_ph", false, firebaseProcessData, "phReset");
-      }
-    }
+    medirPHFlag = true;
   }
 }
 
-void sendDataToFirebase()
+void medirPH()
+{
+  // Leer pH (simple lectura instantánea para el modo manual)
+  int phRaw = analogRead(PH_PIN);
+  float voltage = phRaw * (3.3 / 4095.0);
+  float currentPH = 7.0 + ((voltage - 2.5) / 0.18);
+  // Enviar a nodo específico
+  char payload[128];
+  snprintf(payload, sizeof(payload), "{\"ph\":%.2f,\"timestamp\":%lu}", currentPH, timeClient.getEpochTime());
+  object_t jsonObj(payload);
+  Database.push<object_t>(async_client, "/cultivo/ph_manual", jsonObj, firebaseProcessData, "phManualPush");
+  // Resetear el trigger
+  Database.set<bool>(async_client, "/cultivo/control/medir_ph", false, firebaseProcessData, "phReset");
+}
+
+void sendDataToFirebase(unsigned long timestamp)
 {
   if (!firebaseInitialized || !app.ready())
     return;
-
-  int hora, minuto, segundo;
-  obtenerHoraActual(hora, minuto, segundo);
-  String timestampStr = formatTime(hora, minuto, segundo);
 
   // --- Construir JSON manualmente en un buffer ---
   // Ajusta el tamaño del buffer si esperas campos más largos
@@ -382,14 +328,13 @@ void sendDataToFirebase()
   const char *bomba_str = bombaEncendida ? "true" : "false";
 
   // Usamos snprintf para evitar problemas con concatenación y tipos.
-  // NOTA: timestampStr.c_str() es seguro aquí porque lo convertimos a C-string.
   snprintf(payload, sizeof(payload),
            "{\"humedad_aire\":%d,"
            "\"humedad_suelo\":%d,"
            "\"nivel_agua\":%d,"
            "\"temperatura\":%.2f,"
            "\"ph\":%.2f,"
-           "\"timestamp\":\"%s\","
+           "\"timestamp\":%lu,"
            "\"valvula\":%s,"
            "\"bomba\":%s}",
            (int)lastHum,
@@ -397,7 +342,7 @@ void sendDataToFirebase()
            nivel,
            lastTemp,
            lastPH,
-           getISOTime().c_str(),
+           timestamp,
            valvula_str,
            bomba_str);
 
@@ -414,18 +359,12 @@ void sendDataToFirebase()
                          firebaseProcessData,
                          "fbSingleWrite");
 }
-String normalizeTimestamp(String t)
-{
-  t.replace(":", "_");
-  return t;
-}
 
-void sendHistoricoToFirebase()
+void sendHistoricoToFirebase(unsigned long timestamp)
 {
   if (!firebaseInitialized || !app.ready())
     return;
 
-  // --- Construir JSON manualmente en buffer ---
   char payload[512];
   int nivel = nivelAguaOK ? 100 : 0;
 
@@ -441,7 +380,7 @@ void sendHistoricoToFirebase()
            nivel,
            lastTemp,
            lastPH,
-           timeClient.getEpochTime());
+           timestamp);
 
   Serial.println("[Firebase] Enviando histórico (Push)...");
   Serial.println(payload);
@@ -498,24 +437,26 @@ void FirebaseTask(void *pvParameters)
     if (firebaseInitialized && app.ready())
     {
       unsigned long currentMillis = millis();
+      unsigned long currentTimestamp = timeClient.getEpochTime();
+
       if (currentMillis - lastFirebaseDataSend >= FIREBASE_DATA_INTERVAL)
       {
         lastFirebaseDataSend = currentMillis;
-        sendDataToFirebase();
+        sendDataToFirebase(currentTimestamp);
       }
 
       if (currentMillis - lastFirebaseHistorySend >= FIREBASE_HISTORY_INTERVAL)
       {
         lastFirebaseHistorySend = currentMillis;
-        sendHistoricoToFirebase();
+        sendHistoricoToFirebase(currentTimestamp);
       }
 
       if (currentMillis - lastFirebaseControlRead >= FIREBASE_CONTROL_INTERVAL)
       {
         lastFirebaseControlRead = currentMillis;
-        Database.get(async_client, "/cultivo/control/valvula", firebaseControlCallback, "fbControlRead");
-        Database.get(async_client, "/cultivo/control/bomba", firebasePumpCallback, "fbPumpRead");
-        Database.get(async_client, "/cultivo/control/medir_ph", firebasePHCallback, "fbPHRead");
+        Database.get(async_client, "/cultivo/control/valvula", firebaseControlCallback, false, "fbControlRead");
+        Database.get(async_client, "/cultivo/control/bomba", firebasePumpCallback, false, "fbPumpRead");
+        Database.get(async_client, "/cultivo/control/medir_ph", firebasePHCallback, false, "fbPHRead");
       }
     }
 
@@ -601,7 +542,6 @@ void SensoresTask(void *pvParameters)
     }
 
     RTOS_DELAY(500);
-    RTOS_DELAY(500);
   }
 }
 
@@ -676,8 +616,6 @@ void RiegoTask(void *pvParameters)
           inicioExtemporaneo = currentMillis;
           bombaEncendida = true;
           digitalWrite(RELAY_BOMBA, LOW);
-          lastPumpActivation = timeClient.getEpochTime();
-          sendPumpActivationToFirebase();
           extemporaneoRealizado[i] = true;
         }
       }
@@ -704,8 +642,6 @@ void RiegoTask(void *pvParameters)
           bombaEncendida = true;
           cicloStart = currentMillis;
           digitalWrite(RELAY_BOMBA, LOW);
-          lastPumpActivation = timeClient.getEpochTime();
-          sendPumpActivationToFirebase();
           Serial.printf("[Riego] 💧 BOMBA ENCENDIDA - Ciclo %lu min encendido / %lu min apagado\n",
                         TIEMPO_RIEGO / 60000, TIEMPO_DESCANSO / 60000);
         }
@@ -725,8 +661,6 @@ void RiegoTask(void *pvParameters)
             bombaEncendida = true;
             cicloStart = currentMillis;
             digitalWrite(RELAY_BOMBA, LOW);
-            lastPumpActivation = timeClient.getEpochTime();
-            sendPumpActivationToFirebase();
             Serial.printf("[Riego] 💧 BOMBA ENCENDIDA - Ciclo %lu min\n", TIEMPO_RIEGO / 60000);
           }
         }
@@ -743,7 +677,6 @@ void RiegoTask(void *pvParameters)
       }
     }
 
-    RTOS_DELAY(500);
     RTOS_DELAY(500);
   }
 }
@@ -771,7 +704,6 @@ void WifiTask(void *pvParameters)
         conectado = true;
         wifiConectado = true;
         digitalWrite(LED_WIFI_PIN, HIGH);
-        Serial.println("[WiFi] ✅ CONECTADO");
         Serial.println("[WiFi] ✅ CONECTADO");
         Serial.print("[WiFi] IP: ");
         Serial.println(WiFi.localIP());
@@ -815,7 +747,6 @@ void WifiTask(void *pvParameters)
         Serial.println("[WiFi] 🔄 Intentando reconectar...");
         WiFi.disconnect();
         WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-        lastReconnectAttempt = currentMillis;
         lastReconnectAttempt = currentMillis;
       }
     }
@@ -930,8 +861,6 @@ void TelegramTask(void *pvParameters)
                 digitalWrite(RELAY_BOMBA, LOW);
                 bombaManual = true;
                 bombaEncendida = true;
-                lastPumpActivation = timeClient.getEpochTime();
-                sendPumpActivationToFirebase();
                 bot.sendMessage(chat_id, " *Bomba abierta en modo MANUAL*\n\nSe mantendrá abierta hasta que uses /apagarbomba", "Markdown");
               }
               else if (text == "/apagarbomba")
@@ -987,21 +916,10 @@ void setup()
   Serial.println(String(80, '='));
 
   // Inicializar tiempo por defecto
-  // Inicializar tiempo por defecto
   ultimaHora = HORA_INICIO_RIEGO;
   ultimoMinuto = 0;
   ultimoSegundo = 0;
   ultimaHoraSincronizada = millis();
-
-  // Configurar pines
-  pinMode(RELAY_BOMBA, OUTPUT);
-  pinMode(RELAY_VALVULA, OUTPUT);
-  pinMode(LED_WIFI_PIN, OUTPUT);
-  digitalWrite(RELAY_BOMBA, HIGH);
-  digitalWrite(RELAY_VALVULA, HIGH);
-  digitalWrite(LED_WIFI_PIN, LOW);
-
-  dht.begin();
 
   // Configurar pines
   pinMode(RELAY_BOMBA, OUTPUT);
@@ -1019,18 +937,14 @@ void setup()
   xTaskCreatePinnedToCore(WifiTask, "WiFi", 6144, NULL, 1, &TaskWifiHandle, 0);
   xTaskCreatePinnedToCore(TelegramTask, "Telegram", 8192, NULL, 1, &TaskTelegramHandle, 1);
   xTaskCreatePinnedToCore(FirebaseTask, "Firebase", 8192, NULL, 1, &TaskFirebaseHandle, 1);
-  xTaskCreatePinnedToCore(SensoresTask, "Sensores", 6144, NULL, 1, &TaskSensorsHandle, 1);
-  xTaskCreatePinnedToCore(RiegoTask, "Riego", 6144, NULL, 2, &TaskRiegoHandle, 1);
-  xTaskCreatePinnedToCore(WifiTask, "WiFi", 6144, NULL, 1, &TaskWifiHandle, 0);
-  xTaskCreatePinnedToCore(TelegramTask, "Telegram", 8192, NULL, 1, &TaskTelegramHandle, 1);
-  xTaskCreatePinnedToCore(FirebaseTask, "Firebase", 8192, NULL, 1, &TaskFirebaseHandle, 1);
 
-  Serial.println("✅ Sistema iniciado - Riego automático + Firebase activos");
   Serial.println("✅ Sistema iniciado - Riego automático + Firebase activos");
 }
 
 void loop()
 {
+  app.loop(); // OBLIGATORIO para Firebase async
+
   static unsigned long lastStatus = 0;
   if (millis() - lastStatus > 30000)
   {
@@ -1047,5 +961,13 @@ void loop()
     lastStatus = millis();
   }
 
-  RTOS_DELAY(5000);
+  // si el flag se activó desde un callback de Firebase
+  if (medirPHFlag)
+  {
+    medirPHFlag = false;
+    medirPH();
+  }
+
+  // nunca metas delays grandes aquí
+  vTaskDelay(10 / portTICK_PERIOD_MS);
 }
